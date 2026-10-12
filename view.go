@@ -1,5 +1,7 @@
 package flowx
 
+import "reflect"
+
 // ReadView 是给 handler 的只读接口。handler 在包外拿不到 *InstanceView,
 // 也就改不了快照。
 type ReadView interface {
@@ -201,11 +203,9 @@ func (v *InstanceView) WaitingCount(nodeID, scope string) int {
 
 // ───── 变量深拷贝 ─────
 
-// cloneVars 递归拷贝流程变量。vars 只允许 JSON 原生类型(来自 decodeVars
-// 或 handler 的 SetVars,且最终要 Marshal 进 JSONB):map[string]any、[]any
-// 和不可变标量。标量原样返回,只需重建 map/slice,无需反射。
-// 若未来允许 handler 写入 map[string]string 等具名复合类型,需要在这里补分支,
-// 否则该值仍会共享引用。
+// cloneVars 递归拷贝流程变量。JSON 原生类型(map[string]any、[]any、标量)
+// 走类型分支快速克隆,其余具名复合类型由 deepCopyAny 用反射兜底,
+// 保证流程变量与调用方、与 handler 之间不共享任何嵌套引用。
 func cloneVars(m map[string]any) map[string]any {
 	if m == nil {
 		return nil
@@ -227,7 +227,58 @@ func cloneVarValue(v any) any {
 			cp[i] = cloneVarValue(e)
 		}
 		return cp
-	default: // string / bool / int64 / float64 / json.Number / nil 等不可变值
+	default:
+		return deepCopyAny(v)
+	}
+}
+
+// deepCopyAny 兜底拷贝具名复合类型(map[string]string、[]int 等)。
+//
+// JSON 编解码只会产生 map[string]any / []any 和标量,上面两个分支就够用了;
+// 但调用方可以直接把具名类型传进 Start 或 SetVars。不拷贝就会和调用方共享引用,
+// 之后调用方一改,流程变量跟着变——而流程变量是要落库的,必须和外界彻底隔离。
+//
+// 只有非常规类型才走到这里,常规路径没有反射开销。
+func deepCopyAny(v any) any {
+	if v == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map:
+		cp := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+		for _, k := range rv.MapKeys() {
+			cp.SetMapIndex(k, copyValue(rv.MapIndex(k)))
+		}
+		return cp.Interface()
+	case reflect.Slice:
+		cp := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			cp.Index(i).Set(copyValue(rv.Index(i)))
+		}
+		return cp.Interface()
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return v
+		}
+		cp := reflect.New(rv.Type().Elem())
+		cp.Elem().Set(copyValue(rv.Elem()))
+		return cp.Interface()
+	default:
+		// 标量、json.Number、以及按值传递已是副本的结构体。
+		// 结构体内部若含 map/slice 字段仍会共享,但流程变量只允许 JSON 原生类型,
+		// 这里不为它付出复杂度。
 		return v
 	}
+}
+
+// copyValue 递归拷贝 reflect.Value 并保持类型不变,便于 SetMapIndex / Set 赋值。
+func copyValue(rv reflect.Value) reflect.Value {
+	if !rv.IsValid() {
+		return rv
+	}
+	if cp := deepCopyAny(rv.Interface()); cp != nil {
+		return reflect.ValueOf(cp)
+	}
+	return reflect.Zero(rv.Type())
 }

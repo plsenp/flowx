@@ -62,10 +62,27 @@ type joinNode struct{}
 
 func (*joinNode) Type() NodeType { return NodeJoin }
 
-// Enter 汇聚:消费同一作用域内已到达的 token,合并成一个继续前进。
-// "应到达几个、是否到齐"的统计口径(scope)在引擎侧,
-// 配对关系在发布时已算进 Graph.ForkOf,handler 无需自己计数。
-func (*joinNode) Enter(context.Context, *ExecContext, *Node) (Result, error) {
+// Enter 汇聚:等所有分支都到达后,消费它们并合并成一个继续前进。
+//
+// 分工:
+//   - 统计口径(按 scope + 节点数到达数)在引擎侧:handler 不自己维护计数器,
+//     只调用 View.WaitingCount 查询"已到达几个";
+//   - 合并动作(消费 token、弹出 scope、生成新 token)也在引擎侧,handler 只声明意图;
+//   - 但"现在到齐了没有"只能由 handler 判断:引擎的 Merge 假定被调用时已经到齐
+//     (见 run.merge 的 ErrInvariant 兜底),这个前置条件由调用方保证。
+//
+// 期望到达数 = 配对 fork 的出边数。发布校验保证每个分支恰好送来一个 token,
+// 分支内可以有条件分支(每次只走一条),也允许 fork 直连 join 表示空分支。
+func (*joinNode) Enter(_ context.Context, ec *ExecContext, n *Node) (Result, error) {
+	fork, ok := ec.Graph.ForkOf[n.ID]
+	if !ok {
+		return Result{}, fmt.Errorf("join node %s has no paired fork", n.ID)
+	}
+	want := len(ec.Graph.Out[fork])
+	// +1 是当前这个 token:它此刻是 active,还没被计入 WaitingCount
+	if ec.View.WaitingCount(n.ID, ec.Scope)+1 < want {
+		return Result{Flow: Wait{}}, nil
+	}
 	return Result{Flow: Merge{}}, nil
 }
 

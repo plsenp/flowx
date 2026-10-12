@@ -167,7 +167,8 @@ func buildIndex(doc *GraphDoc, key string, version int) (*Graph, []Issue) {
 
 // ═══════════════════════════ fork / join 配对 ═══════════════════════════
 //
-// 运行时的 JoinHandler 靠 Graph.ForkOf 知道"应到达几个 token",所以配对必须在这里算出来。
+// 运行时的 joinNode 靠 Graph.ForkOf 找到配对的 fork,从而知道"应到达几个 token",
+// 所以配对必须在这里算出来(计数本身由 View.WaitingCount 在运行时查)。
 //
 // 规则(并行区域必须是良构嵌套的):
 //  1. fork 的每个分支恰好汇入同一个 join,且所有分支汇入的是同一个;

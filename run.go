@@ -94,7 +94,9 @@ func (r *run) completeTask(ctx context.Context, taskID, user string, act Action,
 	if err != nil {
 		return fmt.Errorf("complete %s: %w", node.ID, err)
 	}
-	r.apply(tok, res.Effects)
+	if err := r.apply(tok, res.Effects); err != nil {
+		return err
+	}
 
 	// ③ 节点完成 → 离开并继续推进;未完成 → token 原地等待
 	next, err := r.after(tok, node, res)
@@ -150,7 +152,9 @@ func (r *run) enter(ctx context.Context, t *Token) ([]*Token, error) {
 	if err != nil {
 		return nil, fmt.Errorf("enter %s: %w", node.ID, err)
 	}
-	r.apply(t, res.Effects)
+	if err := r.apply(t, res.Effects); err != nil {
+		return nil, err
+	}
 	return r.after(t, node, res)
 }
 
@@ -212,12 +216,21 @@ func (r *run) split(tok *Token, node *Node, edgeIDs []string) ([]*Token, error) 
 	return children, nil
 }
 
+// merge 执行汇聚。前置条件:所有分支都已到达(由调用方 handler 判断,
+// 见 joinNode.Enter)。这里只做防御性校验,不重复判断"该不该合并":
+// 发布校验保证 fork 至少 2 条出边、每个分支恰好送来一个 token,
+// 所以一次真正的汇聚至少要汇到 2 个 token(当前 active 的 + 至少一个 waiting 的)。
+// 一个 waiting 都没有,说明调用方没等到齐就声明了 Merge,属于引擎或 handler 的 bug。
 func (r *run) merge(tok *Token, node *Node) ([]*Token, error) {
 	e, err := r.outEdge(node, "")
 	if err != nil {
 		return nil, err
 	}
-	for _, t := range r.view.TokensAt(node.ID, tok.Scope, TokWaiting) {
+	arrived := r.view.TokensAt(node.ID, tok.Scope, TokWaiting)
+	if len(arrived) == 0 {
+		return nil, fmt.Errorf("%w: merge at node %s has no waiting token to join with", ErrInvariant, node.ID)
+	}
+	for _, t := range arrived {
 		r.consume(t)
 	}
 	r.consume(tok) // 当前 token 是最后到达的,状态仍是 active
@@ -259,11 +272,17 @@ func (r *run) terminate(status InstanceStatus) {
 }
 
 // 将 effects 应用到changeset供引擎消费落库
-func (r *run) apply(t *Token, effects []Effect) {
+func (r *run) apply(t *Token, effects []Effect) error {
 	for _, e := range effects {
 		switch v := e.(type) {
 		case CreateTask:
 			task := v.Task
+			// ID 是主键:空 ID 第一次能插进去,第二次就主键冲突,而且这条待办
+			// 谁也查不到(按 id 查、按 assignee 查都会漏)。这是 handler 的 bug,
+			// 必须在落库前拦下来,不能等到数据库报错。
+			if task.ID == "" {
+				return fmt.Errorf("%w: node %s produced a task without an id", ErrInvariant, t.NodeID)
+			}
 			task.NodeID = t.NodeID
 			task.InstanceID = t.InstanceID
 			task.TokenID = t.ID
@@ -288,6 +307,7 @@ func (r *run) apply(t *Token, effects []Effect) {
 			})
 		}
 	}
+	return nil
 }
 
 func (r *run) newToken(nodeID, scopeID string) *Token {
