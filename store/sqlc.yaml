@@ -1,0 +1,29 @@
+version: "2"
+sql:
+  - engine: "postgresql"
+    # 表结构的唯一来源:sqlc、集成测试都读这一个文件。
+    # 如果项目用迁移工具(golang-migrate / goose 等),把它改成迁移目录即可,
+    # sqlc 会自动忽略 down 部分。
+    schema: "schema_pg.sql"
+    queries: 
+      - "definition.sql"
+      - "runtime.sql"
+    gen:
+      go:
+        package: "dbgen"
+        out: "internal/dbgen"
+        sql_package: "pgx/v5"
+        emit_empty_slices: true
+        overrides:
+          # 默认会生成 pgtype.Timestamptz,用起来很啰嗦
+          - db_type: "timestamptz"
+            go_type: "time.Time"
+          - db_type: "timestamptz"
+            nullable: true
+            go_type:
+              import: "time"
+              type: "Time"
+              pointer: true
+          # 流程定义版本号在领域类型里是 int
+          - db_type: "pg_catalog.int4"
+            go_type: "int"
