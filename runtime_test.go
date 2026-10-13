@@ -625,3 +625,290 @@ func TestTransferThenAnyPasses(t *testing.T) {
 		t.Fatalf("status = %s, want approved", got)
 	}
 }
+
+// ═══════════════════════════ 加签 ═══════════════════════════
+
+// csRule 构造加签目标规则(usersResolver 读 {"users":[...]})。
+func csRule(users ...string) map[string]any { return map[string]any{"users": users} }
+
+// TestCountersignBefore:前加签——加签人先审,原审批人被阻塞,全部审完后才轮到原审批人。
+func TestCountersignBefore(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, approvalGraph("all", []string{"u1"}, ``))
+	inst := e.start("wang")
+	u1 := e.taskOf("a", "u1")
+
+	if err := e.eng.Countersign(ctx, u1, "u1", csRule("v1", "v2"), true, "请二位先审"); err != nil {
+		t.Fatalf("countersign: %v", err)
+	}
+	if got := e.taskState(u1); got != "waiting" {
+		t.Fatalf("u1 task = %s, want waiting", got)
+	}
+	if got := strings.Join(e.pendingTasks(), " "); got != "a/v1 a/v2" {
+		t.Fatalf("pending = %q, want a/v1 a/v2", got)
+	}
+	if got := strings.Join(e.openTasks(), " "); got != "a/u1:waiting a/v1:pending a/v2:pending" {
+		t.Fatalf("open = %q", got)
+	}
+	if got := strings.Join(e.tokens(inst), " "); got != "a:waiting" {
+		t.Fatalf("tokens = %q, want a:waiting (token must not move)", got)
+	}
+	if got := e.parentOf(e.taskOf("a", "v1")); got != u1 {
+		t.Fatalf("parent of v1 = %q, want %q", got, u1)
+	}
+	if got := strings.Join(e.history(), " "); !strings.Contains(got, "countersign@a") {
+		t.Fatalf("history = %q, want countersign@a", got)
+	}
+	if got := strings.Join(e.outboxTopics(), " "); !strings.Contains(got, "task.countersigned") {
+		t.Fatalf("outbox = %q, want task.countersigned", got)
+	}
+
+	// 第一个加签人审完:仍未通过,原审批人仍阻塞
+	if err := e.approve(e.taskOf("a", "v1"), "v1"); err != nil {
+		t.Fatalf("approve v1: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusRunning {
+		t.Fatalf("after v1: status = %s, want running", got)
+	}
+	if got := e.taskState(u1); got != "waiting" {
+		t.Fatalf("u1 after v1 = %s, want still waiting", got)
+	}
+
+	// 第二个加签人审完:原审批人解锁
+	if err := e.approve(e.taskOf("a", "v2"), "v2"); err != nil {
+		t.Fatalf("approve v2: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusRunning {
+		t.Fatalf("after v2: status = %s, want running (u1 still owes a vote)", got)
+	}
+	if got := e.taskState(u1); got != "pending" {
+		t.Fatalf("u1 after v2 = %s, want pending (unblocked)", got)
+	}
+
+	if err := e.approve(u1, "u1"); err != nil {
+		t.Fatalf("approve u1: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusApproved {
+		t.Fatalf("status = %s, want approved", got)
+	}
+}
+
+// TestCountersignAfter:后加签——原审批人先审;关键回归是"原审批人审完后绝不能提前通过"。
+func TestCountersignAfter(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, approvalGraph("all", []string{"u1"}, ``))
+	inst := e.start("wang")
+	u1 := e.taskOf("a", "u1")
+
+	if err := e.eng.Countersign(ctx, u1, "u1", csRule("v1", "v2"), false, ""); err != nil {
+		t.Fatalf("countersign: %v", err)
+	}
+	if got := e.taskState(u1); got != "pending" {
+		t.Fatalf("u1 task = %s, want pending", got)
+	}
+	if got := strings.Join(e.openTasks(), " "); got != "a/u1:pending a/v1:waiting a/v2:waiting" {
+		t.Fatalf("open = %q", got)
+	}
+
+	// 原审批人审完:此时绝不能通过,加签人解锁后继续等
+	if err := e.approve(u1, "u1"); err != nil {
+		t.Fatalf("approve u1: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusRunning {
+		t.Fatalf("after u1: status = %s, want running (must not pass before countersigners)", got)
+	}
+	if got := strings.Join(e.pendingTasks(), " "); got != "a/v1 a/v2" {
+		t.Fatalf("pending = %q, want a/v1 a/v2 (unblocked)", got)
+	}
+
+	if err := e.approve(e.taskOf("a", "v1"), "v1"); err != nil {
+		t.Fatalf("approve v1: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusRunning {
+		t.Fatalf("after v1: status = %s, want running", got)
+	}
+	if err := e.approve(e.taskOf("a", "v2"), "v2"); err != nil {
+		t.Fatalf("approve v2: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusApproved {
+		t.Fatalf("status = %s, want approved", got)
+	}
+}
+
+// TestCountersignRejectCancels:加签人否决 → 整个实例否决,且被阻塞的 waiting 任务也必须被取消。
+func TestCountersignRejectCancels(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, approvalGraph("all", []string{"u1"}, ``))
+	inst := e.start("wang")
+	u1 := e.taskOf("a", "u1")
+
+	if err := e.eng.Countersign(ctx, u1, "u1", csRule("v1"), true, ""); err != nil {
+		t.Fatalf("countersign: %v", err)
+	}
+	if err := e.reject(e.taskOf("a", "v1"), "v1"); err != nil {
+		t.Fatalf("reject v1: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusRejected {
+		t.Fatalf("status = %s, want rejected", got)
+	}
+	if got := e.taskState(u1); got != "cancelled" {
+		t.Fatalf("u1 task = %s, want cancelled (blocked task must be cancelled too)", got)
+	}
+	if got := e.openTasks(); len(got) != 0 {
+		t.Fatalf("open = %v, want none", got)
+	}
+}
+
+// TestCountersignWithdraw:加签中途撤回,waiting 任务同样要被取消。
+func TestCountersignWithdraw(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, approvalGraph("all", []string{"u1"}, ``))
+	inst := e.start("wang")
+	u1 := e.taskOf("a", "u1")
+
+	if err := e.eng.Countersign(ctx, u1, "u1", csRule("v1"), false, ""); err != nil {
+		t.Fatalf("countersign: %v", err)
+	}
+	if err := e.withdraw(inst, "wang"); err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusWithdrawn {
+		t.Fatalf("status = %s, want withdrawn", got)
+	}
+	if got := e.openTasks(); len(got) != 0 {
+		t.Fatalf("open = %v, want none (waiting child must be cancelled)", got)
+	}
+}
+
+// TestCountersignModeUnsupported:仅会签(all)允许加签;或签/票签拒绝且不产生任何副作用。
+func TestCountersignModeUnsupported(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ mode, extra string }{
+		{"any", ``},
+		{"ratio", `,"ratio_percent":50`},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			e := newEnv(t, approvalGraph(tc.mode, []string{"u1", "u2"}, tc.extra))
+			e.start("wang")
+			before := len(e.pendingTasks())
+			err := e.eng.Countersign(ctx, e.taskOf("a", "u1"), "u1", csRule("v1"), true, "")
+			if !errors.Is(err, flowx.ErrCountersignUnsupported) {
+				t.Fatalf("err = %v, want ErrCountersignUnsupported", err)
+			}
+			if got := len(e.pendingTasks()); got != before {
+				t.Fatalf("pending changed: %d -> %d", before, got)
+			}
+		})
+	}
+}
+
+func TestCountersignErrors(t *testing.T) {
+	ctx := context.Background()
+	newStarted := func(t *testing.T) (*env, string) {
+		t.Helper()
+		e := newEnv(t, approvalGraph("all", []string{"u1", "u2"}, ``))
+		return e, e.start("wang")
+	}
+
+	t.Run("unknown task", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Countersign(ctx, "nope", "u1", csRule("v1"), true, ""); !errors.Is(err, flowx.ErrTaskNotFound) {
+			t.Fatalf("err = %v, want ErrTaskNotFound", err)
+		}
+	})
+	t.Run("not the assignee", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Countersign(ctx, e.taskOf("a", "u1"), "u2", csRule("v1"), true, ""); !errors.Is(err, flowx.ErrForbidden) {
+			t.Fatalf("err = %v, want ErrForbidden", err)
+		}
+	})
+	t.Run("empty target set", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Countersign(ctx, e.taskOf("a", "u1"), "u1", csRule(), true, ""); !errors.Is(err, flowx.ErrCountersignTarget) {
+			t.Fatalf("err = %v, want ErrCountersignTarget", err)
+		}
+	})
+	t.Run("target is self", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Countersign(ctx, e.taskOf("a", "u1"), "u1", csRule("u1"), true, ""); !errors.Is(err, flowx.ErrCountersignTarget) {
+			t.Fatalf("err = %v, want ErrCountersignTarget", err)
+		}
+	})
+	t.Run("target already has a task on this node", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Countersign(ctx, e.taskOf("a", "u1"), "u1", csRule("u2"), true, ""); !errors.Is(err, flowx.ErrCountersignTarget) {
+			t.Fatalf("err = %v, want ErrCountersignTarget", err)
+		}
+	})
+	t.Run("task not pending", func(t *testing.T) {
+		e, _ := newStarted(t)
+		done := e.taskOf("a", "u1")
+		if err := e.approve(done, "u1"); err != nil {
+			t.Fatalf("approve: %v", err)
+		}
+		if err := e.eng.Countersign(ctx, done, "u1", csRule("v1"), true, ""); !errors.Is(err, flowx.ErrTaskNotPending) {
+			t.Fatalf("err = %v, want ErrTaskNotPending", err)
+		}
+	})
+	t.Run("finished instance", func(t *testing.T) {
+		e, inst := newStarted(t)
+		t1 := e.taskOf("a", "u1")
+		if err := e.withdraw(inst, "wang"); err != nil {
+			t.Fatalf("withdraw: %v", err)
+		}
+		if err := e.eng.Countersign(ctx, t1, "u1", csRule("v1"), true, ""); !errors.Is(err, flowx.ErrNotRunning) {
+			t.Fatalf("err = %v, want ErrNotRunning", err)
+		}
+	})
+	t.Run("repeat countersign", func(t *testing.T) {
+		e, _ := newStarted(t)
+		u1 := e.taskOf("a", "u1")
+		// 后加签:原待办保持 pending,可以再被加签 → 被"单层"守卫拒绝
+		if err := e.eng.Countersign(ctx, u1, "u1", csRule("v1"), false, ""); err != nil {
+			t.Fatalf("first countersign: %v", err)
+		}
+		if err := e.eng.Countersign(ctx, u1, "u1", csRule("v2"), false, ""); !errors.Is(err, flowx.ErrCountersignTarget) {
+			t.Fatalf("second countersign: err = %v, want ErrCountersignTarget", err)
+		}
+	})
+	t.Run("countersign on a countersigned child", func(t *testing.T) {
+		e, _ := newStarted(t)
+		u1 := e.taskOf("a", "u1")
+		if err := e.eng.Countersign(ctx, u1, "u1", csRule("v1"), true, ""); err != nil {
+			t.Fatalf("countersign: %v", err)
+		}
+		// v1 是前加签出来的孩子(pending),对它再加签 = 嵌套 → 拒绝
+		if err := e.eng.Countersign(ctx, e.taskOf("a", "v1"), "v1", csRule("w1"), true, ""); !errors.Is(err, flowx.ErrCountersignTarget) {
+			t.Fatalf("err = %v, want ErrCountersignTarget", err)
+		}
+	})
+}
+
+// TestCountersignBlocksTransfer:参与加签的待办不可转交,否则门控永远打不开(死锁)。
+func TestCountersignBlocksTransfer(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("parent with children", func(t *testing.T) {
+		e := newEnv(t, approvalGraph("all", []string{"u1"}, ``))
+		e.start("wang")
+		u1 := e.taskOf("a", "u1")
+		if err := e.eng.Countersign(ctx, u1, "u1", csRule("v1"), false, ""); err != nil {
+			t.Fatalf("countersign: %v", err)
+		}
+		if err := e.eng.Transfer(ctx, u1, "u1", "x", ""); !errors.Is(err, flowx.ErrTransferTarget) {
+			t.Fatalf("transfer parent: err = %v, want ErrTransferTarget", err)
+		}
+	})
+	t.Run("child with parent", func(t *testing.T) {
+		e := newEnv(t, approvalGraph("all", []string{"u1"}, ``))
+		e.start("wang")
+		u1 := e.taskOf("a", "u1")
+		if err := e.eng.Countersign(ctx, u1, "u1", csRule("v1"), true, ""); err != nil {
+			t.Fatalf("countersign: %v", err)
+		}
+		child := e.taskOf("a", "v1")
+		if err := e.eng.Transfer(ctx, child, "v1", "x", ""); !errors.Is(err, flowx.ErrTransferTarget) {
+			t.Fatalf("transfer child: err = %v, want ErrTransferTarget", err)
+		}
+	})
+}

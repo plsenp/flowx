@@ -9,9 +9,10 @@ import (
 )
 
 var (
-	_ flowx.NodeHandler     = (*userTask)(nil)
-	_ flowx.Resumable       = (*userTask)(nil)
-	_ flowx.ConfigValidator = (*userTask)(nil)
+	_ flowx.NodeHandler       = (*userTask)(nil)
+	_ flowx.Resumable         = (*userTask)(nil)
+	_ flowx.ConfigValidator   = (*userTask)(nil)
+	_ flowx.CountersignPolicy = (*userTask)(nil)
 )
 
 type userTask struct{}
@@ -119,6 +120,16 @@ func (u *userTask) Enter(ctx context.Context, ec *flowx.ExecContext, n *flowx.No
 // Type implements [flowx.NodeHandler].
 func (u *userTask) Type() flowx.NodeType {
 	return NodeApproval
+}
+
+// AllowCountersign implements [flowx.CountersignPolicy].
+//
+// 会签只是审批节点的一种 mode 策略,不是另一个节点。只有 all 模式允许加签:
+// 加签人必须参与"全员同意",与 all 语义一致;或签/票签下"加签后必须签"的口径
+// 与节点的统计方式冲突,直接拒绝。
+func (u *userTask) AllowCountersign(n *flowx.Node) bool {
+	cfg, err := parseUserTaskConfig(n.Config)
+	return err == nil && cfg.Mode == ModeAll
 }
 
 type outcome int

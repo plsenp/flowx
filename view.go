@@ -125,6 +125,51 @@ func (v *InstanceView) pendingWhere(f func(*Task) bool) []*Task {
 	return out
 }
 
+// OpenTasks 返回所有未完结的任务:pending + waiting(waiting 是加签阻塞中、之后仍会
+// 重新变回 pending)。terminate / check 用它——否则实例结束时残留的 waiting 任务
+// 会被漏取消,并触发"finished but open>0"的不变量错误。
+func (v *InstanceView) OpenTasks() []*Task {
+	return v.openWhere(func(*Task) bool { return true })
+}
+
+func (v *InstanceView) openWhere(f func(*Task) bool) []*Task {
+	var out []*Task
+	for _, t := range v.tasks {
+		if (t.Status == TaskPending || t.Status == TaskWaiting) && f(t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// ChildrenOf 返回加签出来的孩子任务(parent_task_id == parentID)。parentID 为空时返回 nil,
+// 否则会误把普通顶层待办(parent_task_id=="")当孩子。
+func (v *InstanceView) ChildrenOf(parentID string) []*Task {
+	if parentID == "" {
+		return nil
+	}
+	var out []*Task
+	for _, t := range v.tasks {
+		if t.ParentTaskID == parentID {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// HasChildren 报告某条待办是否已经有加签出来的孩子任务。
+func (v *InstanceView) HasChildren(parentID string) bool {
+	if parentID == "" {
+		return false
+	}
+	for _, t := range v.tasks {
+		if t.ParentTaskID == parentID {
+			return true
+		}
+	}
+	return false
+}
+
 // ───── 引擎内部写方法(小写,只有引擎能调) ─────
 
 func (v *InstanceView) putToken(t *Token) {
@@ -177,7 +222,10 @@ func (v *InstanceView) Tasks(tokenID string) []Task {
 	return out
 }
 
-// cancelled 不计入统计:转交/或签/提前通过而取消的任务不应影响会签与票签比例
+// cancelled / transferred 不计入统计:被取消、已转交的任务不应影响会签与票签比例。
+//
+// waiting(加签阻塞中)必须计入 Pending:它是"还没投票的必需签",只是暂时不可操作。
+// 若不计入,会签(all)会在"加签人尚未投票、原审批人暂时阻塞"时看到 Pending==0 而提前通过。
 func (v *InstanceView) TaskStats(tokenID string) TaskStat {
 	var s TaskStat
 	for _, t := range v.tasks {
@@ -186,7 +234,7 @@ func (v *InstanceView) TaskStats(tokenID string) TaskStat {
 		}
 		s.Total++
 		switch {
-		case t.Status == TaskPending:
+		case t.Status == TaskPending || t.Status == TaskWaiting:
 			s.Pending++
 		case t.Action == ActionApprove:
 			s.Approved++

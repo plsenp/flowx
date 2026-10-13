@@ -1,5 +1,6 @@
 package store
-//go:generate sqlc generate 
+
+//go:generate sqlc generate
 
 import (
 	"bytes"
@@ -121,6 +122,7 @@ func (t *pgTx) LoadForUpdate(ctx context.Context, id string) (*flowx.Snapshot, e
 		s.Tasks = append(s.Tasks, flowx.Task{
 			ID: r.ID, InstanceID: id, TokenID: r.TokenID, NodeID: r.NodeID,
 			Assignee: r.Assignee, Status: flowx.TaskStatus(r.Status), Action: flowx.Action(r.Action), Comment: r.Comment,
+			ParentTaskID: r.ParentTaskID,
 		})
 	}
 	return s, nil
@@ -277,7 +279,8 @@ func (t *pgTx) flushTasks(ctx context.Context, cs flowx.ChangeSet) error {
 		if c.New {
 			ins = append(ins, dbgen.InsertTaskParams{
 				ID: tk.ID, InstanceID: tk.InstanceID, TokenID: tk.TokenID, NodeID: tk.NodeID,
-				Assignee: tk.Assignee, Status: string(tk.Status), Action: string(tk.Action), Comment: tk.Comment,
+				ParentTaskID: tk.ParentTaskID,
+				Assignee:     tk.Assignee, Status: string(tk.Status), Action: string(tk.Action), Comment: tk.Comment,
 				Now: cs.Now,
 			})
 		} else {

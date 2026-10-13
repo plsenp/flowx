@@ -87,6 +87,10 @@ func (r *run) completeTask(ctx context.Context, taskID, user string, act Action,
 	r.saveTask(task)
 	r.history(tok, node, string(act), user, comment)
 
+	// ①.5 解算加签门控:本次完成可能解开了被阻塞的 waiting 任务。
+	// 必须放在 Resume 之前,让 handler 看到解锁后的快照(否则会签判定会看错)。
+	r.reconcileGates()
+
 	// ② handler 判断节点是否完成
 	res, err := rh.Resume(ctx, r.ec(tok), node, TaskAction{
 		TaskID: taskID, Action: act, Operator: user, Comment: comment,
@@ -147,6 +151,12 @@ func (r *run) transfer(taskID, operator, toUser, comment string) error {
 		return fmt.Errorf("workflow: node %q not in graph %q", task.NodeID, r.g.Key)
 	}
 
+	// 参与加签的待办不可转交:转交会作废原任务,而加签门控要等原任务完成才解开,
+	// 一旦把父(前加签)或子(后加签)转走,门控就永远打不开(死锁)。
+	if task.ParentTaskID != "" || r.view.HasChildren(task.ID) {
+		return fmt.Errorf("%w: task %s is part of countersign and cannot be transferred", ErrTransferTarget, task.ID)
+	}
+
 	// 目标必须可用:非空,且在本 token 上还没有未取消的待办。
 	// 这一条同时拦住"转给本人"和"转给已经投过票的人",否则会出现同节点重复待办。
 	if toUser == "" {
@@ -179,6 +189,159 @@ func (r *run) transfer(taskID, operator, toUser, comment string) error {
 			"task_id": taskID, "from": operator, "to": toUser, "node_id": task.NodeID,
 		},
 	}})
+}
+
+// countersign 加签:当前审批人在自己的待办上加签若干人(前加签 / 后加签)。
+//
+// 仅会签(all)策略允许 —— 由节点 handler 通过 CountersignPolicy 上报(见 types.go)。
+// 加签人由调用方给的规则经 ApproverResolver 解析(与 userTask.Enter 同口径)。
+//
+//	前加签(before=true):加签人立即可办(pending),原审批人转 waiting(等加签人审完);
+//	后加签(before=false):原审批人保持 pending,加签人 waiting(等原审批人审完)。
+//
+// 与 transfer 一样:不推进流程,只动 task。门控的解算在 completeTask 里做(见 reconcileGates)。
+func (r *run) countersign(ctx context.Context, taskID, operator string, rule any, before bool, comment string) error {
+	if r.view.Finished() {
+		return ErrNotRunning
+	}
+	task := r.view.Task(taskID)
+	switch {
+	case task == nil:
+		return ErrTaskNotFound
+	case task.Status != TaskPending:
+		return ErrTaskNotPending
+	case task.Assignee != operator:
+		return ErrForbidden
+	}
+	tok := r.view.Token(task.TokenID)
+	if tok == nil || tok.Status != TokWaiting {
+		return ErrStaleToken
+	}
+	node, ok := r.g.Nodes[task.NodeID]
+	if !ok {
+		return fmt.Errorf("workflow: node %q not in graph %q", task.NodeID, r.g.Key)
+	}
+	h, ok := r.deps.Handlers.Get(node.Type)
+	if !ok {
+		return fmt.Errorf("workflow: no handler for node type %q", node.Type)
+	}
+	// 只有节点自己说"我允许加签"才行(只有会签 all 策略的审批节点会上报)。
+	if cp, ok := h.(CountersignPolicy); !ok || !cp.AllowCountersign(node) {
+		return fmt.Errorf("%w: node %s (%s)", ErrCountersignUnsupported, node.ID, node.Type)
+	}
+	if r.deps.Resolver == nil {
+		return fmt.Errorf("workflow: no resolver injected, cannot resolve countersign targets (node %s)", node.ID)
+	}
+	// 首版只支持单层加签:该待办既能被加签(无 parent),也还没加签过(无孩子)。
+	// 这条守卫同时排除"前/后方向混用导致父子互锁"与"嵌套加签"两类复杂度。
+	if task.ParentTaskID != "" || r.view.HasChildren(task.ID) {
+		return fmt.Errorf("%w: task %s is already part of countersign", ErrCountersignTarget, task.ID)
+	}
+
+	targets, err := r.deps.Resolver.Resolve(ctx, rule, r.view)
+	if err != nil {
+		return fmt.Errorf("resolve countersign targets of %s: %w", node.ID, err)
+	}
+	targets = dedupeStrings(targets)
+	if len(targets) == 0 {
+		return fmt.Errorf("%w: no countersign target resolved", ErrCountersignTarget)
+	}
+	// 每个目标在本 token 上都不能已有未取消的待办(含本人、含已投票的人)。
+	for _, u := range targets {
+		if u == "" {
+			return fmt.Errorf("%w: empty countersign target", ErrCountersignTarget)
+		}
+		for _, t := range r.view.tasks {
+			if t.TokenID == task.TokenID && t.Assignee == u && t.Status != TaskCancelled {
+				return fmt.Errorf("%w: %s already has a task on this node", ErrCountersignTarget, u)
+			}
+		}
+	}
+
+	// 加签人是 task 的孩子任务。前加签立即可办,后加签等原审批人(先置 waiting)。
+	childStatus := TaskPending
+	if !before {
+		childStatus = TaskWaiting
+	}
+	for _, u := range targets {
+		r.saveTask(&Task{
+			ID:           r.deps.NewID(),
+			InstanceID:   task.InstanceID,
+			TokenID:      task.TokenID,
+			NodeID:       task.NodeID,
+			Assignee:     u,
+			Status:       childStatus,
+			ParentTaskID: task.ID,
+		})
+	}
+	// 前加签:原审批人转 waiting,等加签人审完(reconcileGates 会把它解回 pending)。
+	if before {
+		task.Status = TaskWaiting
+		r.saveTask(task)
+	}
+	r.history(tok, node, "countersign", operator, comment)
+
+	return r.apply(tok, []Effect{Emit{
+		Topic: "task.countersigned",
+		Payload: map[string]any{
+			"task_id": taskID, "from": operator, "to": targets, "before": before, "node_id": node.ID,
+		},
+	}})
+}
+
+// reconcileGates 解算加签门控:把满足条件的 waiting 任务解锁为 pending。
+//
+// 首版只支持单层加签(禁止对已被加签的任务再加签、也禁止重复加签),所以 waiting
+// 只有两种,判据无歧义;循环至无变化,以覆盖同一 token 上多条 waiting 同时满足。
+func (r *run) reconcileGates() {
+	for {
+		changed := false
+		for _, t := range r.view.tasks {
+			if t.Status != TaskWaiting || !r.gateOpen(t) {
+				continue
+			}
+			t.Status = TaskPending
+			r.saveTask(t)
+			changed = true
+		}
+		if !changed {
+			return
+		}
+	}
+}
+
+// gateOpen 报告一条 waiting 任务的门控是否已打开。
+//   - 有 ParentTaskID(后加签的加签人):等原审批人 done;
+//   - 无 ParentTaskID(前加签的原审批人):等自己的加签人全部 done。
+func (r *run) gateOpen(w *Task) bool {
+	if w.ParentTaskID != "" {
+		p := r.view.Task(w.ParentTaskID)
+		return p != nil && p.Status == TaskDone
+	}
+	children := r.view.ChildrenOf(w.ID)
+	if len(children) == 0 {
+		return false
+	}
+	for _, c := range children {
+		if c.Status != TaskDone {
+			return false
+		}
+	}
+	return true
+}
+
+// dedupeStrings 去重保持首次出现顺序(Resolver 可能返回重复的人)。
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }
 
 // 循环推进
@@ -323,7 +486,7 @@ func (r *run) terminate(status InstanceStatus) {
 	for _, t := range alive {
 		r.consume(t)
 	}
-	for _, tk := range r.view.PendingTasks() {
+	for _, tk := range r.view.OpenTasks() {
 		tk.Status = TaskCancelled
 		r.saveTask(tk)
 	}
@@ -352,6 +515,8 @@ func (r *run) apply(t *Token, effects []Effect) error {
 			task.Status = TaskPending
 			r.saveTask(&task)
 		case CancelTasks:
+			// 只取 pending:加签只在会签(all)节点产生 waiting,而 all 的提前通过
+			// (outPass)等价于 Pending==0,此时不会有 waiting 任务,故不会漏取消。
 			for _, task := range r.view.PendingTasksOf(t.ID) {
 				if task.ID != v.ExceptID {
 					task.Status = TaskCancelled
@@ -453,10 +618,11 @@ func (r *run) check() error {
 			return fmt.Errorf("%w: token %s still active at %s", ErrInvariant, t.ID, t.NodeID)
 		}
 	}
-	alive, pending := len(r.view.AliveTokens()), len(r.view.PendingTasks())
+	// open = pending + waiting:实例结束时不允许残留任何未完结待办
+	alive, open := len(r.view.AliveTokens()), len(r.view.OpenTasks())
 	switch {
-	case r.view.Finished() && (alive > 0 || pending > 0):
-		return fmt.Errorf("%w: finished but alive=%d pending=%d", ErrInvariant, alive, pending)
+	case r.view.Finished() && (alive > 0 || open > 0):
+		return fmt.Errorf("%w: finished but alive=%d open=%d", ErrInvariant, alive, open)
 	case !r.view.Finished() && alive == 0:
 		return fmt.Errorf("%w: running but no alive token", ErrInvariant) // 流程悬空
 	}
