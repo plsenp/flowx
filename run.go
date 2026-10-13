@@ -118,6 +118,69 @@ func (r *run) withdraw(user string) error {
 	return nil
 }
 
+// transfer 把一条待办转交给他人:原待办标记为 transferred(保留原 assignee 作为
+// 审计痕迹),同一 token 下新建一条 pending 待办给目标人。
+//
+// 与 completeTask 的区别:转交不动 token、不调用 handler 的 Resume。
+// 节点是否完成与"谁在办"无关,所以本次操作不推进流程。
+// TaskStats 排除 transferred,旧任务作废、新任务计入,Pending/Total 净额不变,
+// 会签/或签/票签的判定口径因此不受转交影响(见 InstanceView.TaskStats)。
+func (r *run) transfer(taskID, operator, toUser, comment string) error {
+	if r.view.Finished() {
+		return ErrNotRunning
+	}
+	task := r.view.Task(taskID)
+	switch {
+	case task == nil:
+		return ErrTaskNotFound
+	case task.Status != TaskPending:
+		return ErrTaskNotPending
+	case task.Assignee != operator:
+		return ErrForbidden
+	}
+	tok := r.view.Token(task.TokenID)
+	if tok == nil || tok.Status != TokWaiting {
+		return ErrStaleToken
+	}
+	node, ok := r.g.Nodes[task.NodeID]
+	if !ok {
+		return fmt.Errorf("workflow: node %q not in graph %q", task.NodeID, r.g.Key)
+	}
+
+	// 目标必须可用:非空,且在本 token 上还没有未取消的待办。
+	// 这一条同时拦住"转给本人"和"转给已经投过票的人",否则会出现同节点重复待办。
+	if toUser == "" {
+		return ErrTransferTarget
+	}
+	for _, t := range r.view.tasks {
+		if t.TokenID == task.TokenID && t.Assignee == toUser && t.Status != TaskCancelled {
+			return ErrTransferTarget
+		}
+	}
+
+	// 原待办:只改状态,保留 Assignee / TokenID / NodeID
+	task.Status = TaskTransferred
+	r.saveTask(task)
+	r.history(tok, node, "transfer", operator, comment)
+
+	nt := &Task{
+		ID:         r.deps.NewID(),
+		InstanceID: task.InstanceID,
+		TokenID:    task.TokenID,
+		NodeID:     task.NodeID,
+		Assignee:   toUser,
+		Status:     TaskPending,
+	}
+	r.saveTask(nt)
+
+	return r.apply(tok, []Effect{Emit{
+		Topic: "task.transferred",
+		Payload: map[string]any{
+			"task_id": taskID, "from": operator, "to": toUser, "node_id": task.NodeID,
+		},
+	}})
+}
+
 // 循环推进
 func (r *run) advance(ctx context.Context, toks []*Token) error {
 	for len(toks) > 0 {
@@ -178,7 +241,7 @@ func (r *run) after(tok *Token, node *Node, res Result) ([]*Token, error) {
 		r.terminate(f.Status)
 		return nil, nil
 	default:
-		return nil, nil
+		return nil, fmt.Errorf("workflow: unknown flow type %T", f)
 	}
 }
 

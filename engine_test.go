@@ -83,9 +83,9 @@ func newMemStorage() *memStorage {
 
 func (m *memStorage) snapshot() *memSnap {
 	s := &memSnap{
-		insts: make(map[string]*instRow, len(m.insts)),
-		toks:  make(map[string]*tokRow, len(m.toks)),
-		tasks: make(map[string]*taskRow, len(m.tasks)),
+		insts:  make(map[string]*instRow, len(m.insts)),
+		toks:   make(map[string]*tokRow, len(m.toks)),
+		tasks:  make(map[string]*taskRow, len(m.tasks)),
 		hist:   append([]string(nil), m.hist...),
 		outbox: append([]flowx.Outbox(nil), m.outbox...),
 		seq:    m.seq,
@@ -276,6 +276,27 @@ type env struct {
 	store *memStorage
 	eng   *flowx.Engine
 	t     *testing.T
+}
+
+// buildTestGraph 把图 JSON 构建成运行时 Graph。
+func buildTestGraph(t *testing.T, graph string) *flowx.Graph {
+	t.Helper()
+	def := &flowx.Definition{Key: "t", Version: 1, Name: "test", Graph: json.RawMessage(graph)}
+	g, err := flowx.BuildGraph(def)
+	if err != nil {
+		t.Fatalf("BuildGraph: %v", err)
+	}
+	return g
+}
+
+// testRegistry 构造含 executor 业务节点的注册表,extra 用于追加测试节点。
+func testRegistry(t *testing.T, extra ...flowx.NodeHandler) *flowx.Registry {
+	t.Helper()
+	reg, err := flowx.NewRegistry(append(executor.Defaults(), extra...)...)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	return reg
 }
 
 // newEnv 用给定的图 JSON 搭一套引擎,只装 executor 的业务节点。

@@ -112,7 +112,9 @@ func (*badPayloadNode) Enter(context.Context, *flowx.ExecContext, *flowx.Node) (
 }
 
 // funcEval 把表达式和变量交给一个函数判断,便于断言 handler 看到的变量。
-type funcEval struct{ f func(expr string, vars map[string]any) (bool, error) }
+type funcEval struct {
+	f func(expr string, vars map[string]any) (bool, error)
+}
 
 func (e funcEval) Bool(expr string, vars map[string]any) (bool, error) { return e.f(expr, vars) }
 

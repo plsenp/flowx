@@ -181,7 +181,7 @@ func (v *InstanceView) Tasks(tokenID string) []Task {
 func (v *InstanceView) TaskStats(tokenID string) TaskStat {
 	var s TaskStat
 	for _, t := range v.tasks {
-		if t.TokenID != tokenID || t.Status == TaskCancelled {
+		if t.TokenID != tokenID || t.Status == TaskCancelled || t.Status == TaskTransferred {
 			continue
 		}
 		s.Total++

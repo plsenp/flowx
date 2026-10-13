@@ -460,3 +460,168 @@ func TestConcurrentApproveSameNode(t *testing.T) {
 		t.Fatalf("status = %s, want approved", got)
 	}
 }
+
+// ═══════════════════════════ 转交 ═══════════════════════════
+
+// TestTransferHappyPath:转交把原待办作废(保留审计),在同一节点给目标人另起一条待办;
+// 流程不推进,实例仍在跑。
+func TestTransferHappyPath(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, approvalGraph("all", []string{"u1", "u2"}, ``))
+	inst := e.start("wang")
+	old := e.taskOf("a", "u1")
+
+	if err := e.eng.Transfer(ctx, old, "u1", "u3", "交给 u3"); err != nil {
+		t.Fatalf("transfer: %v", err)
+	}
+	if got := e.taskState(old); got != "transferred" {
+		t.Fatalf("old task = %s, want transferred", got)
+	}
+	// 旧待办作废,新待办出现;u2 的待办不受影响
+	if got := strings.Join(e.pendingTasks(), " "); got != "a/u2 a/u3" {
+		t.Fatalf("pending = %q, want a/u2 a/u3", got)
+	}
+	// 转交不推进流程
+	if got := e.status(inst); got != flowx.StatusRunning {
+		t.Fatalf("status = %s, want running", got)
+	}
+	if got := strings.Join(e.tokens(inst), " "); got != "a:waiting" {
+		t.Fatalf("tokens = %q, want a:waiting", got)
+	}
+	if got := strings.Join(e.history(), " "); !strings.Contains(got, "transfer@a") {
+		t.Fatalf("history = %q, want it to contain transfer@a", got)
+	}
+	if got := strings.Join(e.outboxTopics(), " "); !strings.Contains(got, "task.transferred") {
+		t.Fatalf("outbox = %q, want task.transferred", got)
+	}
+}
+
+func TestTransferErrors(t *testing.T) {
+	ctx := context.Background()
+	newStarted := func(t *testing.T) (*env, string) {
+		t.Helper()
+		e := newEnv(t, approvalGraph("all", []string{"u1", "u2"}, ``))
+		return e, e.start("wang")
+	}
+
+	t.Run("unknown task", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Transfer(ctx, "nope", "u1", "u3", ""); !errors.Is(err, flowx.ErrTaskNotFound) {
+			t.Fatalf("err = %v, want ErrTaskNotFound", err)
+		}
+	})
+	t.Run("not the assignee", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Transfer(ctx, e.taskOf("a", "u1"), "u2", "u3", ""); !errors.Is(err, flowx.ErrForbidden) {
+			t.Fatalf("err = %v, want ErrForbidden", err)
+		}
+	})
+	t.Run("target is self", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Transfer(ctx, e.taskOf("a", "u1"), "u1", "u1", ""); !errors.Is(err, flowx.ErrTransferTarget) {
+			t.Fatalf("err = %v, want ErrTransferTarget", err)
+		}
+	})
+	t.Run("target already has a task on this token", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Transfer(ctx, e.taskOf("a", "u1"), "u1", "u2", ""); !errors.Is(err, flowx.ErrTransferTarget) {
+			t.Fatalf("err = %v, want ErrTransferTarget", err)
+		}
+	})
+	t.Run("empty target", func(t *testing.T) {
+		e, _ := newStarted(t)
+		if err := e.eng.Transfer(ctx, e.taskOf("a", "u1"), "u1", "", ""); !errors.Is(err, flowx.ErrTransferTarget) {
+			t.Fatalf("err = %v, want ErrTransferTarget", err)
+		}
+	})
+	t.Run("task not pending", func(t *testing.T) {
+		e, _ := newStarted(t)
+		done := e.taskOf("a", "u2")
+		if err := e.approve(done, "u2"); err != nil {
+			t.Fatalf("approve: %v", err)
+		}
+		if err := e.eng.Transfer(ctx, done, "u2", "u3", ""); !errors.Is(err, flowx.ErrTaskNotPending) {
+			t.Fatalf("err = %v, want ErrTaskNotPending", err)
+		}
+	})
+	t.Run("finished instance", func(t *testing.T) {
+		e, inst := newStarted(t)
+		old := e.taskOf("a", "u1")
+		if err := e.withdraw(inst, "wang"); err != nil {
+			t.Fatalf("withdraw: %v", err)
+		}
+		if err := e.eng.Transfer(ctx, old, "u1", "u3", ""); !errors.Is(err, flowx.ErrNotRunning) {
+			t.Fatalf("err = %v, want ErrNotRunning", err)
+		}
+	})
+}
+
+// TestTransferThenApproveByTarget:转交后原审批人不能再操作,新审批人可以正常审批并推进流程。
+func TestTransferThenApproveByTarget(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, approvalGraph("all", []string{"u1", "u2"}, ``))
+	inst := e.start("wang")
+	old := e.taskOf("a", "u1")
+
+	if err := e.eng.Transfer(ctx, old, "u1", "u3", "交给 u3"); err != nil {
+		t.Fatalf("transfer: %v", err)
+	}
+	if err := e.approve(old, "u1"); !errors.Is(err, flowx.ErrTaskNotPending) {
+		t.Fatalf("approve old: err = %v, want ErrTaskNotPending", err)
+	}
+	if err := e.approve(e.taskOf("a", "u3"), "u3"); err != nil {
+		t.Fatalf("approve u3: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusRunning {
+		t.Fatalf("after u3: status = %s, want running (u2 still pending)", got)
+	}
+	if err := e.approve(e.taskOf("a", "u2"), "u2"); err != nil {
+		t.Fatalf("approve u2: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusApproved {
+		t.Fatalf("status = %s, want approved", got)
+	}
+}
+
+// TestTransferKeepsRatioDenominator:转交后 transferred 不计入 TaskStats.Total,
+// 票签分母不变。60% of 3 → 需 2 票;若旧任务被错误计入(Total=4)则会需要 3 票,
+// 本例就会卡在 running。
+func TestTransferKeepsRatioDenominator(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, approvalGraph("ratio", []string{"u1", "u2", "u3"}, `,"ratio_percent":60`))
+	inst := e.start("wang")
+
+	if err := e.eng.Transfer(ctx, e.taskOf("a", "u1"), "u1", "u4", ""); err != nil {
+		t.Fatalf("transfer: %v", err)
+	}
+	if err := e.approve(e.taskOf("a", "u2"), "u2"); err != nil {
+		t.Fatalf("approve u2: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusRunning {
+		t.Fatalf("after 1/3: status = %s, want running (need 2)", got)
+	}
+	// 第 2 票(转交后的 u4)→ 达到阈值通过
+	if err := e.approve(e.taskOf("a", "u4"), "u4"); err != nil {
+		t.Fatalf("approve u4: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusApproved {
+		t.Fatalf("status = %s, want approved (denominator must stay 3)", got)
+	}
+}
+
+// TestTransferThenAnyPasses:或签模式下转交后新审批人首肯即通过。
+func TestTransferThenAnyPasses(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, approvalGraph("any", []string{"u1", "u2"}, ``))
+	inst := e.start("wang")
+
+	if err := e.eng.Transfer(ctx, e.taskOf("a", "u1"), "u1", "u3", ""); err != nil {
+		t.Fatalf("transfer: %v", err)
+	}
+	if err := e.approve(e.taskOf("a", "u3"), "u3"); err != nil {
+		t.Fatalf("approve u3: %v", err)
+	}
+	if got := e.status(inst); got != flowx.StatusApproved {
+		t.Fatalf("status = %s, want approved", got)
+	}
+}

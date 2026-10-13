@@ -72,9 +72,9 @@ func (u *userTask) Validate(config json.RawMessage) error {
 
 // Resume implements [flowx.Resumable].
 func (u *userTask) Resume(ctx context.Context, ec *flowx.ExecContext, n *flowx.Node, ev flowx.Event) (flowx.Result, error) {
-	cfg, errr := parseUserTaskConfig(n.Config)
-	if errr != nil {
-		return flowx.Result{}, errr
+	cfg, err := parseUserTaskConfig(n.Config)
+	if err != nil {
+		return flowx.Result{}, err
 	}
 	switch decide(cfg, ec.View.TaskStats(ec.TokenID)) {
 	case outPass:
@@ -105,9 +105,9 @@ func (u *userTask) Enter(ctx context.Context, ec *flowx.ExecContext, n *flowx.No
 		return flowx.Result{}, fmt.Errorf("approval node %s: no approver resolved", n.ID)
 	}
 	effs := make([]flowx.Effect, 0, len(assignees)+1)
-	for _, u := range assignees {
+	for _, user := range assignees {
 		// InstanceID/TokenID/NodeID/Status 由引擎填
-		effs = append(effs, flowx.CreateTask{Task: flowx.Task{ID: ec.NewID(), Assignee: u}})
+		effs = append(effs, flowx.CreateTask{Task: flowx.Task{ID: ec.NewID(), Assignee: user}})
 	}
 	effs = append(effs, flowx.Emit{
 		Topic:   "task.created",

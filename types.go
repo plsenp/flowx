@@ -63,12 +63,11 @@ type TaskStatus string
 const (
 	// 流程实例运行中
 	StatusRunning InstanceStatus = "running"
-	// 实例实例已审批通过
-
+	// 实例审批通过
 	StatusApproved InstanceStatus = "approved"
-	// 实例实例已审批拒绝
+	// 实例审批拒绝
 	StatusRejected InstanceStatus = "rejected"
-	// 实例实例已被发起者撤回
+	// 实例已被发起者撤回
 	StatusWithdrawn InstanceStatus = "withdrawn"
 )
 const (
@@ -77,9 +76,10 @@ const (
 	TokConsumed TokenStatus = "consumed"
 )
 const (
-	TaskPending   TaskStatus = "pending"
-	TaskDone      TaskStatus = "done"
-	TaskCancelled TaskStatus = "cancelled"
+	TaskPending     TaskStatus = "pending"
+	TaskDone        TaskStatus = "done"
+	TaskCancelled   TaskStatus = "cancelled"
+	TaskTransferred TaskStatus = "transferred" // 已转交他人:原待办作废,同 token 下另起一条 pending
 )
 
 type Action string
@@ -100,7 +100,7 @@ type Token struct {
 type Task struct {
 	ID, InstanceID, TokenID, NodeID string
 	Assignee                        string
-	Status                          TaskStatus // pending / done / cancelled
+	Status                          TaskStatus // pending / done / cancelled / transferred
 	Action                          Action
 	Comment                         string
 }
@@ -201,7 +201,8 @@ type ExecContext struct {
 	Scope    string // 当前 token 的并行作用域,join 按它统计到达数
 }
 
-// ApproverResolver 是只读的外部依赖(组织架构查询),需设置严格超时。
+// ApproverResolver 是只读的外部依赖(组织架构查询)。
+// 超时由 NewEngine 强制套上(见 Deps.ResolverTimeout),实现方不用自己管。
 type ApproverResolver interface {
 	Resolve(ctx context.Context, rule any, v ReadView) ([]string, error)
 }
@@ -218,7 +219,21 @@ type Deps struct {
 	Eval     Evaluator
 	NewID    func() string
 	Clock    func() time.Time
+
+	// ResolverTimeout 是审批人解析的强制超时,<= 0 时用 DefaultResolverTimeout。
+	//
+	// Resolver 是外部查询(组织架构 RPC),而它在事务内被调用:
+	// 它慢下来会一直攥着实例行的行锁,把连接池拖垮。所以超时不能靠调用方自觉,
+	// 由 NewEngine 强制套上(见 newResolverWithTimeout)。
+	//
+	// 实际生效的截止时间是 min(父 ctx 已有的 deadline, 这个值):
+	// 上游给的期限更紧时以它为准,不会因为这里设得宽就把上游的限制放大。
+	ResolverTimeout time.Duration
 }
+
+// DefaultResolverTimeout 是 ResolverTimeout 的默认值。
+// 组织架构查询通常几十毫秒,留出一个数量级的余量。
+const DefaultResolverTimeout = 2 * time.Second
 
 // ───────────────────────── Run 内部变更日志 → ChangeSet ─────────────────────────
 
