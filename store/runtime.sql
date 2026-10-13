@@ -67,7 +67,7 @@ RETURNING id;
 -- name: LoadTasks :many
 -- 加载该实例的全部任务(含已完成、已取消),
 -- 这样重复点击已完成的任务时能查到它,而不是误报"任务不存在"。
-SELECT id, token_id, node_id, assignee, status, action, comment
+SELECT id, token_id, node_id, assignee, status, action, comment, parent_task_id
   FROM wf_task
  WHERE instance_id = sqlc.arg(instance_id)
  ORDER BY seq;
@@ -79,8 +79,8 @@ SELECT instance_id
  WHERE id = sqlc.arg(id);
 
 -- name: InsertTask :batchexec
-INSERT INTO wf_task (id, instance_id, token_id, node_id, assignee, status, action, comment, created_at, updated_at)
-VALUES (sqlc.arg(id), sqlc.arg(instance_id), sqlc.arg(token_id), sqlc.arg(node_id), sqlc.arg(assignee),
+INSERT INTO wf_task (id, instance_id, token_id, node_id, parent_task_id, assignee, status, action, comment, created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(instance_id), sqlc.arg(token_id), sqlc.arg(node_id), sqlc.arg(parent_task_id), sqlc.arg(assignee),
         sqlc.arg(status), sqlc.arg(action), sqlc.arg(comment), sqlc.arg(now), sqlc.arg(now));
 
 -- name: UpdateTask :batchone

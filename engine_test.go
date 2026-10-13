@@ -36,8 +36,8 @@ type tokRow struct {
 }
 
 type taskRow struct {
-	id, inst, tok, node, assignee, status, action string
-	seq                                           int64
+	id, inst, tok, node, parent, assignee, status, action string
+	seq                                                   int64
 }
 
 // memStorage 是 flowx.Storage 的内存实现。
@@ -174,6 +174,7 @@ func (t *memTx) LoadForUpdate(ctx context.Context, instID string) (*flowx.Snapsh
 		s.Tasks = append(s.Tasks, flowx.Task{
 			ID: v.id, InstanceID: instID, TokenID: v.tok, NodeID: v.node,
 			Assignee: v.assignee, Status: flowx.TaskStatus(v.status), Action: flowx.Action(v.action),
+			ParentTaskID: v.parent,
 		})
 	}
 	return s, nil
@@ -221,6 +222,7 @@ func (t *memTx) Flush(ctx context.Context, cs flowx.ChangeSet) error {
 			t.m.seq++
 			t.m.tasks[c.Task.ID] = &taskRow{
 				id: c.Task.ID, inst: c.Task.InstanceID, tok: c.Task.TokenID, node: c.Task.NodeID,
+				parent:   c.Task.ParentTaskID,
 				assignee: c.Task.Assignee, status: string(c.Task.Status), action: string(c.Task.Action), seq: t.m.seq,
 			}
 		} else {
@@ -427,6 +429,34 @@ func (e *env) pendingTasks() []string {
 	})
 	sort.Strings(out)
 	return out
+}
+
+// openTasks 返回未完结任务(pending + waiting),格式 "节点/审批人:状态"。
+func (e *env) openTasks() []string {
+	var out []string
+	e.store.read(func() {
+		for _, t := range e.store.tasks {
+			if t.status == "pending" || t.status == "waiting" {
+				out = append(out, t.node+"/"+t.assignee+":"+t.status)
+			}
+		}
+	})
+	sort.Strings(out)
+	return out
+}
+
+// parentOf 返回某条待办的 parent_task_id(加签任务树)。
+func (e *env) parentOf(taskID string) string {
+	e.t.Helper()
+	var p string
+	e.store.read(func() {
+		t, ok := e.store.tasks[taskID]
+		if !ok {
+			e.t.Fatalf("task %s not found", taskID)
+		}
+		p = t.parent
+	})
+	return p
 }
 
 // taskState 返回某条待办的状态(pending / done / cancelled)。

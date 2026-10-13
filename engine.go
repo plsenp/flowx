@@ -106,6 +106,20 @@ func (e *Engine) Transfer(ctx context.Context, taskID, operator, toUser, comment
 	})
 }
 
+// Countersign 加签:仅当前审批人可对自己的 pending 待办加签,目标由 rule 经
+// ApproverResolver 解析。before=true 为前加签(加签人先审),false 为后加签。
+// 只有会签(all)策略的审批节点允许(由 handler 通过 CountersignPolicy 上报)。
+// 加签不推进流程,只增派待办并建立父子门控。
+func (e *Engine) Countersign(ctx context.Context, taskID, operator string, rule any, before bool, comment string) error {
+	instID, err := e.store.InstanceOfTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	return e.do(ctx, instID, func(r *run) error {
+		return r.countersign(ctx, taskID, operator, rule, before, comment)
+	})
+}
+
 // do 对一个实例执行一次操作,版本冲突或死锁时整体重试。
 // fn 只做纯内存推进、事务回滚后无副作用,所以重试是安全的。
 //

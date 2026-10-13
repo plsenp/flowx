@@ -139,9 +139,9 @@ func (b *InsertOutboxBatchResults) Close() error {
 }
 
 const insertTask = `-- name: InsertTask :batchexec
-INSERT INTO wf_task (id, instance_id, token_id, node_id, assignee, status, action, comment, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, $9, $9)
+INSERT INTO wf_task (id, instance_id, token_id, node_id, parent_task_id, assignee, status, action, comment, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10, $10)
 `
 
 type InsertTaskBatchResults struct {
@@ -151,15 +151,16 @@ type InsertTaskBatchResults struct {
 }
 
 type InsertTaskParams struct {
-	ID         string
-	InstanceID string
-	TokenID    string
-	NodeID     string
-	Assignee   string
-	Status     string
-	Action     string
-	Comment    string
-	Now        time.Time
+	ID           string
+	InstanceID   string
+	TokenID      string
+	NodeID       string
+	ParentTaskID string
+	Assignee     string
+	Status       string
+	Action       string
+	Comment      string
+	Now          time.Time
 }
 
 func (q *Queries) InsertTask(ctx context.Context, arg []InsertTaskParams) *InsertTaskBatchResults {
@@ -170,6 +171,7 @@ func (q *Queries) InsertTask(ctx context.Context, arg []InsertTaskParams) *Inser
 			a.InstanceID,
 			a.TokenID,
 			a.NodeID,
+			a.ParentTaskID,
 			a.Assignee,
 			a.Status,
 			a.Action,

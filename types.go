@@ -80,6 +80,7 @@ const (
 	TaskDone        TaskStatus = "done"
 	TaskCancelled   TaskStatus = "cancelled"
 	TaskTransferred TaskStatus = "transferred" // 已转交他人:原待办作废,同 token 下另起一条 pending
+	TaskWaiting     TaskStatus = "waiting"     // 加签阻塞中:门控未开,还不能操作;计入 TaskStats.Pending
 )
 
 type Action string
@@ -100,9 +101,10 @@ type Token struct {
 type Task struct {
 	ID, InstanceID, TokenID, NodeID string
 	Assignee                        string
-	Status                          TaskStatus // pending / done / cancelled / transferred
+	Status                          TaskStatus // pending / done / cancelled / transferred / waiting
 	Action                          Action
 	Comment                         string
+	ParentTaskID                    string // 加签任务树:指向被加签的那条待办;"" 表示顶层待办
 }
 
 // Snapshot 是 Store 从库里加载出的原始数据。
@@ -187,6 +189,18 @@ type Resumable interface {
 // ConfigValidator 是可选能力:发布校验时检查节点配置是否合法。
 type ConfigValidator interface {
 	Validate(config json.RawMessage) error
+}
+
+// CountersignPolicy 是可选能力:节点 handler 声明该节点是否允许对其待办加签。
+//
+// 注意:不存在"会签节点"。全仓只有一种业务审批节点 approval(实现为 executor.userTask),
+// 会签只是它的一个 mode 策略(Mode=all)。所以"是否允许加签"由审批节点按自身 mode 上报:
+// 仅会签(all)允许——加签人必须参与"全员同意",与 all 语义一致;或签/票签拒绝。
+//
+// 引擎刻意不感知具体节点类型、也不解析节点 config,所以这个判断只能由 handler 上报
+// (与 Resumable / ConfigValidator 同一模式)。未实现该接口即视为不允许加签。
+type CountersignPolicy interface {
+	AllowCountersign(n *Node) bool
 }
 
 // ExecContext 是 handler 能拿到的全部东西:只读或确定性。

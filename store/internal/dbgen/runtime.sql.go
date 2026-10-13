@@ -119,20 +119,21 @@ func (q *Queries) LoadAliveTokens(ctx context.Context, instanceID string) ([]Loa
 
 const loadTasks = `-- name: LoadTasks :many
 
-SELECT id, token_id, node_id, assignee, status, action, comment
+SELECT id, token_id, node_id, assignee, status, action, comment, parent_task_id
   FROM wf_task
  WHERE instance_id = $1
  ORDER BY seq
 `
 
 type LoadTasksRow struct {
-	ID       string
-	TokenID  string
-	NodeID   string
-	Assignee string
-	Status   string
-	Action   string
-	Comment  string
+	ID           string
+	TokenID      string
+	NodeID       string
+	Assignee     string
+	Status       string
+	Action       string
+	Comment      string
+	ParentTaskID string
 }
 
 // ═════════════════════════ task ═════════════════════════
@@ -155,6 +156,7 @@ func (q *Queries) LoadTasks(ctx context.Context, instanceID string) ([]LoadTasks
 			&i.Status,
 			&i.Action,
 			&i.Comment,
+			&i.ParentTaskID,
 		); err != nil {
 			return nil, err
 		}
