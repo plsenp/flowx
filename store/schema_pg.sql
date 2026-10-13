@@ -81,7 +81,7 @@ CREATE TABLE wf_task (
   node_id        VARCHAR(64)   NOT NULL,
   parent_task_id TEXT          NOT NULL DEFAULT '',   -- 预留给加签(任务树),目前未使用
   assignee       VARCHAR(64)   NOT NULL,              -- 进入节点时解析并固化,组织架构变动不影响
-  status         VARCHAR(16)   NOT NULL,              -- pending / done / cancelled(后续:waiting / transferred)
+  status         VARCHAR(16)   NOT NULL,              -- pending / done / cancelled / transferred
   action         VARCHAR(16)   NOT NULL DEFAULT '',
   comment        VARCHAR(1000) NOT NULL DEFAULT '',
   due_at         TIMESTAMPTZ,                         -- 超时时间,NULL 表示不超时,目前未写入

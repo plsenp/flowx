@@ -41,6 +41,9 @@ type Engine struct {
 }
 
 func NewEngine(store Storage, graphs GraphRepo, deps Deps) *Engine {
+	// 强制给 Resolver 套上超时:它在事务内被调用,慢下来会攥着行锁不放。
+	// deps 是值拷贝,这里替换不影响调用方持有的 Deps。
+	deps.Resolver = newResolverWithTimeout(deps.Resolver, deps.ResolverTimeout)
 	return &Engine{store: store, graphs: graphs, deps: deps}
 }
 
@@ -88,6 +91,18 @@ func (e *Engine) Reject(ctx context.Context, taskID, user, comment string) error
 func (e *Engine) Withdraw(ctx context.Context, instID, user string) error {
 	return e.do(ctx, instID, func(r *run) error {
 		return r.withdraw(user)
+	})
+}
+
+// Transfer 转交:仅当前审批人可把自己的一条 pending 待办转给他人。
+// 转交不推进流程,只是把待办的归属换人(旧待办作废、另起一条新的)。
+func (e *Engine) Transfer(ctx context.Context, taskID, operator, toUser, comment string) error {
+	instID, err := e.store.InstanceOfTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	return e.do(ctx, instID, func(r *run) error {
+		return r.transfer(taskID, operator, toUser, comment)
 	})
 }
 
