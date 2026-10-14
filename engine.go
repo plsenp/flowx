@@ -47,8 +47,25 @@ func NewEngine(store Storage, graphs GraphRepo, deps Deps) *Engine {
 	return &Engine{store: store, graphs: graphs, deps: deps}
 }
 
+// StartOption 调整 Start 的行为。用变参而不是改签名:既有调用方一行都不用动。
+type StartOption func(*startOptions)
+
+type startOptions struct{ bizKey string }
+
+// WithBizKey 把实例绑定到一张业务单据(如请假单号)。
+//
+// biz_key 创建后不可改:它是"这条流程对应哪张单据"的绑定,
+// 改了等于让按单据反查的查询指向别处。不传则存空串。
+func WithBizKey(bizKey string) StartOption {
+	return func(o *startOptions) { o.bizKey = bizKey }
+}
+
 // Start 发起流程,绑定当前最新版本,返回实例 ID。
-func (e *Engine) Start(ctx context.Context, defKey, starter string, vars map[string]any) (string, error) {
+func (e *Engine) Start(ctx context.Context, defKey, starter string, vars map[string]any, opts ...StartOption) (string, error) {
+	var o startOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	g, err := e.graphs.Latest(ctx, defKey)
 	if err != nil {
 		return "", err
@@ -57,6 +74,7 @@ func (e *Engine) Start(ctx context.Context, defKey, starter string, vars map[str
 	err = e.store.Tx(ctx, func(tx Tx) error {
 		snap := &Snapshot{
 			ID: id, DefKey: g.Key, DefVersion: g.Version,
+			Starter: starter, BizKey: o.bizKey,
 			Status: StatusRunning, New: true,
 		}
 		r := newRun(g, newView(snap), e.deps)

@@ -112,6 +112,7 @@ type Snapshot struct {
 	ID, DefKey string
 	DefVersion int
 	Starter    string
+	BizKey     string // 关联的业务单据号,创建后不变
 	Status     InstanceStatus
 	Vars       map[string]any
 	Version    int64
@@ -275,6 +276,9 @@ type ChangeSet struct {
 
 type InstanceChange struct {
 	ID, DefKey, Starter string
+	// BizKey 只在新建时写入:它是"这条流程对应哪张业务单据"的绑定,
+	// 创建后不允许改(Flush 的 UPDATE 分支不碰这一列)。
+	BizKey              string
 	Status              InstanceStatus
 	DefVersion          int
 	New                 bool

@@ -8,6 +8,7 @@ sql:
     queries: 
       - "definition.sql"
       - "runtime.sql"
+      - "query.sql"
     gen:
       go:
         package: "dbgen"
