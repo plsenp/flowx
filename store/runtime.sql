@@ -24,8 +24,8 @@ SELECT def_key, def_version
  WHERE id = sqlc.arg(id);
 
 -- name: InsertInstance :exec
-INSERT INTO wf_instance (id, def_key, def_version, starter, status, vars, version, created_at, updated_at, finished_at)
-VALUES (sqlc.arg(id), sqlc.arg(def_key), sqlc.arg(def_version), sqlc.arg(starter), sqlc.arg(status),
+INSERT INTO wf_instance (id, def_key, def_version, biz_key, starter, status, vars, version, created_at, updated_at, finished_at)
+VALUES (sqlc.arg(id), sqlc.arg(def_key), sqlc.arg(def_version), sqlc.arg(biz_key), sqlc.arg(starter), sqlc.arg(status),
         sqlc.arg(vars), 1, sqlc.arg(now), sqlc.arg(now), sqlc.narg(finished_at));
 
 -- name: UpdateInstance :execrows

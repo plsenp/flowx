@@ -22,6 +22,7 @@ type TaskStat struct {
 type instMeta struct {
 	defKey     string
 	starter    string
+	bizKey     string
 	status     InstanceStatus
 	defVersion int
 	version    int64
@@ -50,6 +51,7 @@ func newView(s *Snapshot) *InstanceView {
 		meta: instMeta{
 			defKey:     s.DefKey,
 			starter:    s.Starter,
+			bizKey:     s.BizKey,
 			status:     s.Status,
 			defVersion: s.DefVersion,
 			version:    s.Version,

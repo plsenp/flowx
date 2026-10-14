@@ -636,6 +636,7 @@ func (r *run) Changes() ChangeSet {
 			ID:            r.view.InstanceID,
 			DefKey:        r.view.meta.defKey,
 			Starter:       r.view.meta.starter,
+			BizKey:        r.view.meta.bizKey,
 			Status:        r.view.meta.status,
 			DefVersion:    r.view.meta.defVersion,
 			New:           r.view.meta.isNew,

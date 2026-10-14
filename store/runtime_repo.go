@@ -210,6 +210,7 @@ func (t *pgTx) flushInstance(ctx context.Context, cs flowx.ChangeSet) error {
 		// 新建即结束(比如 start → end 直通)时,finished_at 也要在 INSERT 时写入
 		return t.q.InsertInstance(ctx, dbgen.InsertInstanceParams{
 			ID: in.ID, DefKey: in.DefKey, DefVersion: in.DefVersion, Starter: in.Starter,
+			BizKey: in.BizKey,
 			Status: string(in.Status), Vars: vars, Now: cs.Now, FinishedAt: finishedAt,
 		})
 	}

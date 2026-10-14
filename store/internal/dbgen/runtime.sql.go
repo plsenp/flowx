@@ -44,15 +44,16 @@ func (q *Queries) GetInstanceIDOfTask(ctx context.Context, id string) (string, e
 }
 
 const insertInstance = `-- name: InsertInstance :exec
-INSERT INTO wf_instance (id, def_key, def_version, starter, status, vars, version, created_at, updated_at, finished_at)
-VALUES ($1, $2, $3, $4, $5,
-        $6, 1, $7, $7, $8)
+INSERT INTO wf_instance (id, def_key, def_version, biz_key, starter, status, vars, version, created_at, updated_at, finished_at)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, 1, $8, $8, $9)
 `
 
 type InsertInstanceParams struct {
 	ID         string
 	DefKey     string
 	DefVersion int
+	BizKey     string
 	Starter    string
 	Status     string
 	Vars       []byte
@@ -65,6 +66,7 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 		arg.ID,
 		arg.DefKey,
 		arg.DefVersion,
+		arg.BizKey,
 		arg.Starter,
 		arg.Status,
 		arg.Vars,
